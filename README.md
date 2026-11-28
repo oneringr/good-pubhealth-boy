@@ -33,10 +33,6 @@ Unity WebGL 课件没有内置的实验项目名。插件会显示一个「实�
 
 提供独立进度接口的课件仍可填写 0–100% 的整数进度。插件使用课件的 `/api/open/ProcessUpload` 接口，保留原有 `maxPv` 和 `data`，保存后再调用 `/api/open/Process` 回读确认。该记录和平台课程介绍页的 `GetProcess.ppv` 可能不同。实测上述两门 H5 课的学习页继续显示 0%，而课程介绍页显示 100%；原因是学习页向 `GetProcess` 传课件内部 ID，介绍页传平台课程 ID。
 
-## 启动开发浏览器
-
-在 PowerShell 中运行 `./open-dev-browser.ps1`。脚本使用指定的 Chrome for Testing、独立的 `.chrome-profile/` 配置、`--no-proxy-server` 直连网络，并加载本目录作为扩展程序，最后打开实验平台。站点会跳转到 `/mengoo/`。可用 `-Url` 参数打开指定课程地址。
-
 ## 手动加载
 
 1. 用 Chrome 打开 `chrome://extensions/`。
