@@ -1,6 +1,7 @@
 (() => {
   const widgetId = 'good-pubhealth-boy-answer-widget';
   const coursePath = /^\/mengoo\/CourseLearning\/?$/i;
+  const GPBB = globalThis.GPBB;
   if (document.getElementById(widgetId)) return;
 
   // These labels are outlines in the course animation, so they cannot be read as DOM text.
@@ -87,7 +88,7 @@
       .unknown { color: #64748b; }
       .raw-toggle { margin-top: 7px; padding: 3px 8px; border: 1px solid #bfdbfe; border-radius: 6px; background: #eff6ff; color: #1d4ed8; font-size: 12px; }
       .raw-toggle:hover { background: #dbeafe; }
-      .raw-answer { max-height: 280px; margin: 8px 0 0; padding: 10px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; color: #334155; font: 11px/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .raw-answer { max-height: 280px; margin: 8px 0 0; padding: 10px; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; color: #334155; font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
       .raw-answer[hidden] { display: none; }
       .options { margin-top: 8px; }
       .option { margin-top: 4px; padding: 5px 8px; border-radius: 7px; background: #f8fafc; color: #475569; font-size: 12px; }
@@ -105,8 +106,10 @@
       .submit-section small, #submit-progress-unavailable { color: #64748b; font-size: 12px; }
       .submit-section input:disabled, .submit-section select:disabled { background: #f1f5f9 !important; }
       #submit-course { margin: 0 0 5px; color: #475569; }
-      #submit-title-row { display: grid; gap: 8px; }
-      #submit-title-row[hidden] { display: none; }
+      #submit-title-row, #submit-title-free { display: grid; gap: 8px; }
+      #submit-title-row[hidden], #submit-title-free[hidden] { display: none; }
+      #submit-title-note { color: #b45309; font-size: 12px; }
+      #submit-title-note[hidden] { display: none; }
       #submit-progress-unavailable[hidden] { display: none; }
       #submit-status { min-height: 21px; margin: 3px 0; color: #475569; }
       #submit-status.error { color: #b91c1c; }
@@ -131,6 +134,11 @@
           <div id="submit-score-section" class="submit-section" hidden>
             <label><input id="submit-score-enabled" type="checkbox" checked /> <span id="submit-score-label">提交成绩和用时</span></label>
             <div id="submit-title-row" hidden><label for="submit-title">实验项目</label><select id="submit-title"></select></div>
+            <div id="submit-title-free" hidden>
+              <label for="submit-title-text">实验项目名称</label>
+              <input id="submit-title-text" type="text" maxlength="20" />
+              <small id="submit-title-note">该课件没有内置项目名，请按学生端显示的名称填写。</small>
+            </div>
             <label for="submit-score">成绩（0–100）</label>
             <input id="submit-score" type="number" min="0" max="100" step="1" />
             <label for="submit-minutes">用时（分钟）</label>
@@ -272,7 +280,17 @@
   function courseFrameWindow() {
     try {
       const player = document.querySelector('iframe[src*="/scormplayer/connect.html"]');
-      return player?.contentWindow?.document.getElementById('myFrame')?.contentWindow || null;
+      const playerDocument = player?.contentWindow?.document;
+      if (!playerDocument) return null;
+      const named = playerDocument.getElementById('myFrame')?.contentWindow;
+      if (named) return named;
+      // 部分课件没有 #myFrame，按课件目录找播放器里的内层 iframe。
+      const packageUrl = getPackageUrl();
+      const frames = [...playerDocument.querySelectorAll('iframe')].filter((frame) => frame.src);
+      const match = packageUrl
+        ? frames.find((frame) => frame.src.startsWith(packageUrl.href))
+        : frames.find((frame) => /\/mzl\//.test(frame.src));
+      return match?.contentWindow || null;
     } catch {
       return null;
     }
@@ -289,13 +307,49 @@
     }, location.origin);
   }
 
+  // 客户端实验（接口 type=2）在网页里没有课件，等加载只会白等 6 秒。
+  let courseInfo = null;
+  let courseInfoLookup = null;
+
+  function loadCourseInfo() {
+    const id = currentCourseId;
+    if (!id) return Promise.resolve(null);
+    if (courseInfo?.id === id) return Promise.resolve(courseInfo);
+    if (courseInfoLookup?.id === id) return courseInfoLookup.promise;
+    const promise = fetch('/api/Experiment/Item', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    }).then((response) => response.json())
+      .then((json) => {
+        const data = json?.data || {};
+        courseInfo = {
+          id,
+          type: data.type ?? null,
+          code: (data.code || '').trim(),
+          name: (data.name || '').trim(),
+          url: (data.url || '').trim(),
+        };
+        return courseInfo;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (courseInfoLookup?.id === id) courseInfoLookup = null;
+      });
+    courseInfoLookup = { id, promise };
+    return promise;
+  }
+
   async function waitForPackageUrl() {
+    if (await loadCourseInfo().then((info) => info?.type) === 2) {
+      throw new Error('这门课由桌面客户端运行，网页里没有课件。');
+    }
     for (let attempt = 0; attempt < 30; attempt++) {
       const url = getPackageUrl();
       if (url) return url;
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    throw new Error('当前页面尚未加载 H5 课程，请稍后重试。');
+    throw new Error('当前页面没有加载 H5 课件。桌面客户端课程在网页里没有题目和判分脚本。');
   }
 
   async function fetchText(url) {
@@ -304,11 +358,38 @@
     return response.text();
   }
 
+  // 课件引用的脚本可能缺失。缺一个不该让整个窗口报错。
+  async function fetchTextOrEmpty(url) {
+    try {
+      return await fetchText(url);
+    } catch {
+      return '';
+    }
+  }
+
   async function readSubmissionInfo() {
+    // 客户端实验没有课件，但平台页自己能上传：播放器那条路就是
+    // postMessage("***"+json)，平台会补实验 id 再发给 /api/open/JsDataUpload。
+    const info = await loadCourseInfo();
+    if (info?.type === 2) {
+      const name = info.name || '当前课程';
+      return {
+        courseTitle: name,
+        defaultTitle: info.url || name,
+        titles: [],
+        supportsProgress: false,
+        scoreCompletesProgress: true,
+        needsTypedTitle: true,
+        directUpload: true,
+        packagePath: null,
+      };
+    }
     const indexUrl = await waitForPackageUrl();
     const baseUrl = new URL('.', indexUrl);
     const indexHtml = new DOMParser().parseFromString(await fetchText(indexUrl), 'text/html');
-    const courseTitle = indexHtml.querySelector('title')?.textContent.trim() || '当前课程';
+    // Unity 课件的 <title> 是模板串，取包名当项目名，比 "Unity WebGL Player |" 有用。
+    const rawTitle = indexHtml.querySelector('title')?.textContent.trim() || '';
+    const courseTitle = rawTitle.replace(/^Unity WebGL Player\s*\|?\s*/i, '').trim() || '当前课程';
     const scripts = [...indexHtml.querySelectorAll('script[src]')]
       .map((script) => new URL(script.getAttribute('src'), indexUrl))
       .filter((url) => url.origin === location.origin && url.pathname.startsWith(baseUrl.pathname) &&
@@ -316,8 +397,8 @@
     const courseScripts = scripts.filter((url) => !/\/(?:createjs|jquery|MengooCx)[^/]*\.js$/i.test(url.pathname));
     const scoreHelpers = scripts.filter((url) => /\/MengooCx[^/]*\.js$/i.test(url.pathname));
     const [sources, helpers] = await Promise.all([
-      Promise.all(courseScripts.map(fetchText)),
-      Promise.all(scoreHelpers.map(fetchText)),
+      Promise.all(courseScripts.map(fetchTextOrEmpty)),
+      Promise.all(scoreHelpers.map(fetchTextOrEmpty)),
     ]);
     const titles = [];
     for (const source of sources) {
@@ -327,255 +408,58 @@
       }
     }
     const supportsProgress = sources.some((source) => source.includes('/api/open/ProcessUpload'));
-    const scoreCompletesProgress = Boolean(titles.length && helpers.some((source) =>
+    const hasScoreUpload = helpers.some((source) => /\bfunction\s+ScoreUpload\s*\(/.test(source));
+    const scoreCompletesProgress = Boolean(hasScoreUpload && helpers.some((source) =>
       /\bfunction\s+ScoreUpload\s*\([^)]*\)\s*\{[\s\S]{0,350}\b(?:var|let|const)\s+status\s*=\s*["']1["']/.test(source)));
-    if (!titles.length && !supportsProgress) throw new Error('当前课程没有可用的提交接口。');
-    return { courseTitle, titles, supportsProgress, scoreCompletesProgress, packagePath: baseUrl.pathname };
+    const needsTypedTitle = hasScoreUpload && !titles.length;
+    if (!titles.length && !supportsProgress && !needsTypedTitle) {
+      // 老的 SCORM 课件没有 ScoreUpload。平台页自己认 "***"+json，
+      // 会补上实验 id 再发 JsDataUpload，所以走同一条直传。
+      const info = await loadCourseInfo();
+      return {
+        courseTitle: info?.name || courseTitle,
+        defaultTitle: info?.code || info?.name || courseTitle,
+        titles: [],
+        supportsProgress: false,
+        scoreCompletesProgress: true,
+        needsTypedTitle: true,
+        directUpload: true,
+        packagePath: null,
+      };
+    }
+    return { courseTitle, titles, supportsProgress, scoreCompletesProgress, needsTypedTitle, packagePath: baseUrl.pathname };
   }
 
-  function parseQuestions(source) {
-    const groups = new Map();
-    const rawRows = new Map();
-    for (const match of source.matchAll(/\b(?:var|let|const)\s+tigan(\d*)\s*=\s*(\[[\s\S]*?\])\s*;/g)) {
-      const rows = JSON.parse(match[2]);
-      if (!Array.isArray(rows)) throw new Error('课程题干格式无法识别。');
-      const group = match[1] || '1';
-      groups.set(group, rows.map((row) => String(row[0] || '未命名题目')));
-      rawRows.set(group, rows.map((row) => JSON.stringify(row)));
-    }
-    if (!groups.size) throw new Error('当前课程没有可识别的题干文件。');
-    return { groups, rawRows };
-  }
-
-  function parseInputChecks(frame) {
-    const checks = [...frame.matchAll(/\b([A-Za-z_$][\w$]*)\.value\s*(>=|<=|===|==)\s*(["'])([^"']+)\3/g)];
-    if (!checks.length) return null;
-    const fields = new Map();
-    for (const [, fieldName, operator, , value] of checks) {
-      if (!fields.has(fieldName)) fields.set(fieldName, {});
-      const field = fields.get(fieldName);
-      if (operator === '>=') field.min = value;
-      if (operator === '<=') field.max = value;
-      if (operator === '==' || operator === '===') field.exact = value;
-    }
-    const ordered = [...fields.entries()].sort((a, b) => {
-      const aNumber = Number(a[0].match(/\d+$/)?.[0] || 0);
-      const bNumber = Number(b[0].match(/\d+$/)?.[0] || 0);
-      return aNumber - bNumber;
-    });
-    const parts = ordered.map(([, field], index) => {
-      let value = field.exact;
-      if (!value && field.min && field.max) value = `${field.min}～${field.max}`;
-      if (!value) value = field.min ? `不少于 ${field.min}` : `不多于 ${field.max}`;
-      return `第 ${index + 1} 空：${value}`;
-    });
-    return parts.length ? `填写：${parts.join('；')}` : null;
-  }
-
-  function matchingDelimiter(source, start, open, close) {
-    let depth = 0;
-    let quote = null;
-    for (let i = start; i < source.length; i++) {
-      const char = source[i];
-      if (quote) {
-        if (char === '\\') i++;
-        else if (char === quote) quote = null;
-      } else if (char === '"' || char === "'" || char === '`') {
-        quote = char;
-      } else if (char === open) {
-        depth++;
-      } else if (char === close && --depth === 0) {
-        return i;
-      }
-    }
-    return -1;
-  }
-
-  function enclosingConditions(frame, position) {
-    const conditions = [];
-    for (const match of frame.matchAll(/\bif\s*\(/g)) {
-      if (match.index > position) break;
-      const open = frame.indexOf('(', match.index);
-      const end = matchingDelimiter(frame, open, '(', ')');
-      if (end < 0) continue;
-      const bodyStart = frame.indexOf('{', end + 1);
-      if (bodyStart < 0 || frame.slice(end + 1, bodyStart).trim()) continue;
-      const bodyEnd = matchingDelimiter(frame, bodyStart, '{', '}');
-      if (bodyStart < position && position < bodyEnd) {
-        conditions.push(frame.slice(open + 1, end));
-      }
-    }
-    return conditions;
-  }
-
-  function answerFromCondition(conditions, question) {
-    const condition = conditions.at(-1) || '';
-    const choices = [...condition.matchAll(/\b([A-Za-z_$][\w$]*)\.currentFrame\s*==\s*([01])/g)];
-    if (choices.length) {
-      const selected = choices.filter((match) => match[2] === '1')
-        .map((match) => Number(match[1].match(/\d+$/)?.[0]))
-        .filter(Number.isFinite);
-      if (selected.length) return `正确选项：第 ${selected.join('、')} 项`;
-    }
-    const number = condition.match(/\b(?:now_num|num)\s*==\s*(\d+)/);
-    if (number) return `正确选项：第 ${number[1]} 项`;
-    const input = condition.match(/\b[A-Za-z_$][\w$]*\.value\s*==?=?\s*["']?([\d.]+%?)/);
-    if (input) return `填写：${input[1]}`;
-    const count = condition.match(/\bnumcs\s*==\s*(\d+)/);
-    if (count) return `设置数量：${count[1]}`;
-    const item = condition.match(/\bpdtznume\s*==\s*(\d+)/);
-    if (item && conditions.some((value) => /\b(?:nowdown\s*==\s*pdtznume|pdtznume\s*==\s*nowdown)\b/.test(value))) {
-      if (/试剂的选择|模板是/.test(question)) {
-        const reagent = question.split(/[－—]/).at(-1).trim();
-        return `选择并放入对应位置：第 ${item[1]} 项（${reagent}）`;
-      }
-      return `正确选项：第 ${item[1]} 项（拖入 EP 管）`;
-    }
-    return null;
-  }
-
-  function parseScoredInputs(frame) {
-    const values = new Map();
-    for (const match of frame.matchAll(/\bif\s*\(\s*s_zhi(\d+)\s*==\s*([\d.]+)\s*\)\s*\{\s*tk_fz\[\1\]\s*=\s*[1-9]\d*/g)) {
-      values.set(Number(match[1]), match[2]);
-    }
-    if (!values.size) return null;
-    return `填写：${[...values].sort((a, b) => a[0] - b[0])
-      .map(([index, value]) => `第 ${index + 1} 空 ${value}`).join('；')}`;
-  }
-
-  function parseAnswerScripts(sources, groups) {
-    const answers = new Map();
-    const rawAnswers = new Map();
-    const offsets = new Map();
-    let offset = 0;
-    for (const [group, questions] of groups) {
-      offsets.set(group, offset);
-      offset += questions.length;
-    }
-    for (const { url, source } of sources) {
-      const part = url.pathname.match(/\/part(\d+)\.js$/i);
-      const group = groups.size === 1 ? '1' : part?.[1] || '1';
-      const questions = groups.get(group);
-      if (!questions) continue;
-      const base = offsets.get(group);
-      const frames = [...source.matchAll(/\bthis\.frame_\d+\s*=\s*function\s*\(\)\s*\{/g)];
-      for (let i = 0; i < frames.length; i++) {
-        const originalFrame = source.slice(frames[i].index, frames[i + 1]?.index ?? source.length);
-        const frame = originalFrame
-          .replace(/\/\*[\s\S]*?\*\//g, '')
-          .replace(/^[ \t]*\/\/.*$/gm, '');
-        const recordRaw = (localIndex) => {
-          const key = base + localIndex;
-          if (!rawAnswers.has(key)) rawAnswers.set(key, []);
-          const list = rawAnswers.get(key);
-          const frameName = frames[i][0].match(/frame_\d+/)?.[0] || '判分帧';
-          if (list.some((entry) => entry.url === url.pathname && entry.frameName === frameName)) return;
-          const code = originalFrame.trim();
-          list.push({
-            url: url.pathname,
-            frameName,
-            code: code.length > 12000
-              ? `${code.slice(0, 6000)}\n…中间代码已省略…\n${code.slice(-6000)}` : code,
-          });
-        };
-        const number = frame.match(/\bcurrent_jfnum\s*=\s*(\d+)/) ||
-          frame.match(/\bstartsteps\s*\(\s*(\d+)\s*\)/);
-        if (number) {
-          const localIndex = Number(number[1]);
-          if (localIndex < questions.length) {
-            recordRaw(localIndex);
-            let answer = null;
-            const choice = frame.match(/\bright_arr\s*=\s*(\[[\d,\s]+\])/);
-            if (choice) {
-              const selected = JSON.parse(choice[1]).flatMap((value, index) => value === 1 ? [index + 1] : []);
-              if (selected.length) answer = `正确选项：第 ${selected.join('、')} 项`;
-            }
-            const scored = [...frame.matchAll(/\bS\.jf_num(\d+)\s*=\s*1\b/g)]
-              .find((match) => Number(match[1]) === localIndex + 1);
-            if (!answer && scored) {
-              answer = answerFromCondition(enclosingConditions(frame, scored.index), questions[localIndex]);
-            }
-            if (!answer) answer = parseInputChecks(frame);
-            if (!answer && scored) {
-              answer = /完成/.test(questions[localIndex])
-                ? '完成该步骤后自动计分'
-                : '脚本直接赋分，未发现明确的选项或填写值';
-            }
-            if (answer) answers.set(base + localIndex, answer);
-          }
-        }
-        for (const match of frame.matchAll(/\b(jfarr|jf_num)\[(\d+)\]\s*=\s*([1-9]\d*)\s*;?/g)) {
-          const localIndex = Number(match[2]) - (match[1] === 'jfarr' ? 1 : 0);
-          if (localIndex < 0 || localIndex >= questions.length) continue;
-          recordRaw(localIndex);
-          const conditions = enclosingConditions(frame, match.index);
-          let answer = answerFromCondition(conditions, questions[localIndex]);
-          if (!answer && !conditions.length && /完成实验|完成操作/.test(questions[localIndex])) {
-            answer = '完成该步骤后自动计分';
-          }
-          if (answer) answers.set(base + localIndex, answer);
-        }
-        if (questions.length === 6 && /\btk_fz\[/.test(frame)) {
-          const inputs = parseScoredInputs(frame);
-          if (inputs) {
-            recordRaw(5);
-            answers.set(base + 5, inputs);
-          }
-        }
-      }
-    }
-    return { answers, rawAnswers };
-  }
 
   async function readCourseAnswers() {
     const indexUrl = await waitForPackageUrl();
-    const baseUrl = new URL('.', indexUrl);
-    const indexHtml = new DOMParser().parseFromString(await fetchText(indexUrl), 'text/html');
-    const title = indexHtml.querySelector('title')?.textContent.trim() || '当前课程';
-    const scripts = [...indexHtml.querySelectorAll('script[src]')]
-      .map((script) => new URL(script.getAttribute('src'), indexUrl))
-      .filter((url) => url.origin === location.origin && url.pathname.startsWith(baseUrl.pathname));
-    const questionUrl = scripts.find((url) => /\/Tigan\.txt$/i.test(url.pathname));
-    if (!questionUrl) throw new Error('当前课程没有可识别的题干文件。');
-    const answerUrls = scripts.filter((url) => /\.js$/i.test(url.pathname) &&
-      !/\/(?:createjs|jquery|MengooCx)[^/]*\.js$/i.test(url.pathname));
-    if (!answerUrls.length) throw new Error('当前课程没有可识别的判分脚本。');
-    const [questionSource, ...answerSources] = await Promise.all([
-      fetchText(questionUrl),
-      ...answerUrls.map(fetchText),
-    ]);
-    const { groups, rawRows } = parseQuestions(questionSource);
-    const questions = [...groups].flatMap(([group, rows]) => rows.map((text) =>
-      groups.size === 1 ? text : `第 ${group} 部分 · ${text}`));
-    const questionRows = [...groups.keys()].flatMap((group) => rawRows.get(group));
-    const { answers, rawAnswers } = parseAnswerScripts(
-      answerSources.map((source, index) => ({ url: answerUrls[index], source })), groups);
-    const options = optionCatalog[baseUrl.pathname] || [];
-    const selections = {};
-    const groupOffsets = {};
-    let offset = 0;
-    for (const [group, rows] of groups) {
-      groupOffsets[group] = offset;
-      selections[group] = {};
-      rows.forEach((_question, index) => {
-        const selected = selectedOptionNumbers(answers.get(offset + index));
-        if (selected.length) selections[group][index] = selected;
-      });
-      offset += rows.length;
+    const indexHtml = await fetchText(indexUrl);
+    const plan = GPBB.collectEntry(indexUrl.pathname, indexHtml);
+    if (plan.kind === 'unity') {
+      throw new Error('这是 Unity WebGL 课件。题目和判分数据未以网页脚本的形式提供。');
     }
-    return { title, questions, questionRows, answers, rawAnswers, options, selections, groupOffsets, packagePath: baseUrl.pathname };
+    if (!plan.scripts.length) throw new Error('当前课程没有可识别的判分脚本。');
+    const paths = plan.questionUrl ? [plan.questionUrl, ...plan.scripts] : plan.scripts;
+    const texts = await Promise.all(paths.map((path) => fetchTextOrEmpty(new URL(path, indexUrl))));
+    return GPBB.analyzePackage({
+      entryPath: indexUrl.pathname,
+      entryHtml: indexHtml,
+      files: new Map(paths.map((path, index) => [path, texts[index]])),
+      optionCatalog,
+    });
   }
 
-  function selectedOptionNumbers(answer) {
-    const match = answer?.match(/^正确选项：第 ([\d、]+) 项/);
-    return match ? match[1].split('、').map(Number) : [];
-  }
 
   function renderAnswers(data) {
     shadow.querySelector('#course-title').textContent = data.title;
-    shadow.querySelector('#summary').textContent =
-      `已提取 ${data.answers.size} / ${data.questions.length} 道题的答案或判分信息`;
+    const notes = [];
+    if (data.diagnostics?.unparsed) notes.push(`${data.diagnostics.unparsed} 道只识别到判分条件`);
+    if (data.diagnostics?.dropped?.length) {
+      notes.push(`${data.diagnostics.dropped.length} 个计分点找不到对应题目`);
+    }
+    shadow.querySelector('#summary').textContent = notes.length
+      ? `已提取 ${data.answers.size} / ${data.questions.length} 道题的信息，其中 ${notes.join('，')}`
+      : `已提取 ${data.answers.size} / ${data.questions.length} 道题的答案或判分信息`;
     shadow.querySelector('#note').textContent =
       '选项序号从 1 开始，按动画内部顺序编号；点击“显示原始答案”可查看对应的课件判分代码。';
     showStatus('');
@@ -589,7 +473,7 @@
       answer.className = data.answers.has(index) ? 'answer' : 'answer unknown';
       const rawAnswer = data.answers.get(index);
       const choices = data.options[index];
-      const selected = selectedOptionNumbers(rawAnswer);
+      const selected = GPBB.selectedOptionNumbers(rawAnswer);
       answer.textContent = selected.length && choices
         ? `${rawAnswer}（${selected.map((number) => String.fromCharCode(64 + number)).join('、')}）`
         : rawAnswer || '暂未识别到答案';
@@ -605,7 +489,7 @@
       rawToggle.setAttribute('aria-controls', rawCode.id);
       const fragments = data.rawAnswers.get(index) || [];
       rawCode.textContent = fragments.length
-        ? fragments.map(({ url, frameName, code }) => `来源：${url} · ${frameName}\n${code}`).join('\n\n')
+        ? fragments.map(({ url, frameName, code }) => `${url} (${frameName})\n${code}`).join('\n\n')
         : `未定位到该题对应的判分代码。\n题干原始记录：${data.questionRows[index]}`;
       rawToggle.addEventListener('click', () => {
         rawCode.hidden = !rawCode.hidden;
@@ -658,13 +542,24 @@
     }
   }
 
+  function scoreAvailable(info = submissionInfo) {
+    return Boolean(info && (info.titles.length || info.needsTypedTitle));
+  }
+
+  function selectedTitle() {
+    return submissionInfo?.needsTypedTitle
+      ? shadow.querySelector('#submit-title-text').value.trim()
+      : shadow.querySelector('#submit-title').value;
+  }
+
   function updateSubmissionFields() {
-    const scoreEnabled = Boolean(submissionInfo?.titles.length && shadow.querySelector('#submit-score-enabled').checked);
+    const scoreEnabled = Boolean(scoreAvailable() && shadow.querySelector('#submit-score-enabled').checked);
     const progressEnabled = Boolean(submissionInfo?.supportsProgress && shadow.querySelector('#submit-progress-enabled').checked);
-    for (const id of ['submit-title', 'submit-score', 'submit-minutes']) {
+    for (const id of ['submit-title', 'submit-title-text', 'submit-score', 'submit-minutes']) {
       shadow.querySelector(`#${id}`).disabled = !scoreEnabled;
     }
     shadow.querySelector('#submit-title').required = scoreEnabled && submissionInfo.titles.length > 1;
+    shadow.querySelector('#submit-title-text').required = scoreEnabled && submissionInfo.needsTypedTitle;
     shadow.querySelector('#submit-score').required = scoreEnabled;
     shadow.querySelector('#submit-minutes').required = scoreEnabled;
     shadow.querySelector('#submit-progress').disabled = !progressEnabled;
@@ -678,14 +573,17 @@
     select.replaceChildren();
     if (info.titles.length > 1) select.add(new Option('请选择实验项目', ''));
     for (const title of info.titles) select.add(new Option(title, title));
-    shadow.querySelector('#submit-title-row').hidden = info.titles.length === 1;
-    shadow.querySelector('#submit-score-section').hidden = !info.titles.length;
+    shadow.querySelector('#submit-title-row').hidden = info.titles.length <= 1;
+    shadow.querySelector('#submit-title-free').hidden = !info.needsTypedTitle;
+    shadow.querySelector('#submit-title-text').value = info.needsTypedTitle
+      ? (info.defaultTitle || info.courseTitle).slice(0, 20) : '';
+    shadow.querySelector('#submit-score-section').hidden = !scoreAvailable(info);
     shadow.querySelector('#submit-progress-section').hidden = !info.supportsProgress;
     shadow.querySelector('#submit-progress-unavailable').hidden = info.supportsProgress || info.scoreCompletesProgress;
     shadow.querySelector('#submit-score-label').textContent = info.scoreCompletesProgress
       ? '提交成绩、用时和完成进度' : '提交成绩和用时';
     shadow.querySelector('#submit-score-progress-note').hidden = !info.scoreCompletesProgress;
-    shadow.querySelector('#submit-score-enabled').checked = Boolean(info.titles.length);
+    shadow.querySelector('#submit-score-enabled').checked = scoreAvailable(info);
     shadow.querySelector('#submit-progress-enabled').checked = info.supportsProgress;
     updateSubmissionFields();
     showSubmitStatus('');
@@ -698,6 +596,7 @@
     submitButton.disabled = true;
     shadow.querySelector('#submit-course').textContent = '正在读取当前实验…';
     shadow.querySelector('#submit-title-row').hidden = true;
+    shadow.querySelector('#submit-title-free').hidden = true;
     shadow.querySelector('#submit-score-section').hidden = true;
     shadow.querySelector('#submit-progress-section').hidden = true;
     shadow.querySelector('#submit-progress-unavailable').hidden = true;
@@ -726,7 +625,7 @@
   submitForm.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!submissionInfo || pendingSubmission || !submitForm.reportValidity()) return;
-    const scoreEnabled = submissionInfo.titles.length && shadow.querySelector('#submit-score-enabled').checked;
+    const scoreEnabled = Boolean(scoreAvailable() && shadow.querySelector('#submit-score-enabled').checked);
     const progressEnabled = submissionInfo.supportsProgress && shadow.querySelector('#submit-progress-enabled').checked;
     if (!scoreEnabled && !progressEnabled) return;
     let scoreSubmission = null;
@@ -734,12 +633,12 @@
     if (scoreEnabled) {
       const score = shadow.querySelector('#submit-score').valueAsNumber;
       const minutes = shadow.querySelector('#submit-minutes').valueAsNumber;
-      const title = shadow.querySelector('#submit-title').value;
+      const title = selectedTitle();
       const durationSeconds = Math.round(minutes * 60);
       if (!Number.isInteger(score) || score < 0 || score > 100 ||
           !Number.isFinite(minutes) || durationSeconds < 1 || durationSeconds > 86400 ||
-          !submissionInfo.titles.includes(title)) {
-        showSubmitStatus('请填写 0–100 的整数成绩和有效用时，并选择实验项目。', true);
+          !(submissionInfo.titles.includes(title) || (submissionInfo.needsTypedTitle && title))) {
+        showSubmitStatus('请填写 0–100 的整数成绩和有效用时，并填写实验项目。', true);
         return;
       }
       scoreSubmission = { title, score, durationSeconds };
@@ -750,6 +649,24 @@
         showSubmitStatus('请填写 0–100 的整数进度。', true);
         return;
       }
+    }
+    if (submissionInfo.directUpload) {
+      if (!scoreSubmission) return;
+      const endTime = Date.now();
+      window.postMessage('***' + JSON.stringify({
+        username: '',
+        title: scoreSubmission.title,
+        status: '1',
+        score: scoreSubmission.score,
+        startTime: String(endTime - scoreSubmission.durationSeconds * 1000),
+        endTime,
+        timeUsed: scoreSubmission.durationSeconds,
+        steps: [],
+      }), location.origin);
+      pendingSubmission = null;
+      updateSubmissionFields();
+      showSubmitStatus('成绩、用时和完成状态已发送，请在成绩记录确认。');
+      return;
     }
     const target = courseFrameWindow();
     if (!target) {

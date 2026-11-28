@@ -1,0 +1,12 @@
+{
+  "_note": "2026-11 课件版本的覆盖基线。可读答案指能给出选项或填写值的条目。课件改版后重新生成。",
+  "courses": {
+    "GWA10632015": { "questions": 30, "readable": 24, "raw": 5 },
+    "GWA10632016": { "questions": 22, "readable": 8, "raw": 2 },
+    "GWB10443030": { "questions": 21, "readable": 21, "raw": 0 },
+    "GWB1059802": { "questions": 5, "readable": 0, "raw": 1 },
+    "GWB10598028": { "questions": 5, "readable": 4, "raw": 0 },
+    "GWB12121029": { "questions": 12, "readable": 6, "raw": 3 },
+    "WSA10366014": { "questions": 15, "readable": 15, "raw": 0 }
+  }
+}

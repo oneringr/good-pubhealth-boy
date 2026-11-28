@@ -1,5 +1,5 @@
 (() => {
-  if (!/^\/mzl\/[^/]+\/index\.html$/i.test(location.pathname)) return;
+  if (!/^\/mzl\/[^/]+\/(?:sco1\/)?index\.html?$/i.test(location.pathname)) return;
   if (window.__goodPubhealthChoiceMarker) return;
 
   const questionIndexes = new WeakMap();

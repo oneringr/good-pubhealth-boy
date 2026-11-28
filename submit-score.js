@@ -1,5 +1,5 @@
 (() => {
-  if (!/^\/mzl\/[^/]+\/index\.html$/i.test(location.pathname)) return;
+  if (!/^\/mzl\/[^/]+\/(?:sco1\/)?index\.html?$/i.test(location.pathname)) return;
   if (window.__goodPubhealthScoreSubmitter) return;
   window.__goodPubhealthScoreSubmitter = true;
 
