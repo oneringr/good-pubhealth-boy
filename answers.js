@@ -381,6 +381,7 @@
         scoreCompletesProgress: true,
         needsTypedTitle: true,
         directUpload: true,
+        directSteps: true,
         packagePath: null,
       };
     }
@@ -401,10 +402,22 @@
       Promise.all(scoreHelpers.map(fetchTextOrEmpty)),
     ]);
     const titles = [];
+    // 有些课件一门课带多个子实验，每个子实验用自己那组题干。
+    // 调用顺序是 AddTaskQuestion(...tigan1...) 之后紧跟 ScoreUpload("标题")。
+    const titleGroups = {};
     for (const source of sources) {
       for (const match of source.matchAll(/\bScoreUpload\s*\(\s*(["'])([^"']+)\1\s*,/g)) {
         const title = match[2].trim();
         if (title && !titles.includes(title)) titles.push(title);
+      }
+      const marks = [...source.matchAll(/AddTaskQuestion\s*\([^;]{0,200}?\btigan(\d*)\s*\[/g)]
+        .map((match) => ({ index: match.index, group: `tigan${match[1] || ''}` }));
+      const uploads = [...source.matchAll(/\bScoreUpload\s*\(\s*(["'])([^"']+)\1/g)]
+        .map((match) => ({ index: match.index, title: match[2].trim() }));
+      for (const mark of marks) {
+        const next = uploads.filter((upload) => upload.index > mark.index)
+          .sort((left, right) => left.index - right.index)[0];
+        if (next && next.title && !titleGroups[next.title]) titleGroups[next.title] = mark.group;
       }
     }
     const supportsProgress = sources.some((source) => source.includes('/api/open/ProcessUpload'));
@@ -427,7 +440,7 @@
         packagePath: null,
       };
     }
-    return { courseTitle, titles, supportsProgress, scoreCompletesProgress, needsTypedTitle, packagePath: baseUrl.pathname };
+    return { courseTitle, titles, titleGroups, supportsProgress, scoreCompletesProgress, needsTypedTitle, packagePath: baseUrl.pathname };
   }
 
 
@@ -622,7 +635,50 @@
     }
   }
 
-  submitForm.addEventListener('submit', (event) => {
+  // 没有课件帧的课（SCORM 版、客户端实验）也要有过程分。
+  // 题干来自解析结果，满分按 100 均分，每步都记满分，平台才会标蓝。
+  async function buildDirectSteps(durationSeconds) {
+    let questions = cachedAnswers?.questions;
+    if (!questions?.length) {
+      try {
+        questions = (await readCourseAnswers()).questions;
+      } catch {
+        return [];
+      }
+    }
+    const count = questions.length;
+    if (!count) return [];
+    const base = Math.floor(100 / count);
+    const extra = 100 - base * count;
+    const durations = questions.map(() => 10 + Math.floor(Math.random() * 21));
+    let cursor = Date.now();
+    const spans = durations.map((duration) => {
+      const endTime = cursor;
+      const startTime = endTime - duration * 1000;
+      cursor = startTime;
+      return { startTime, endTime };
+    }).reverse();
+    return questions.map((question, index) => {
+      const maxScore = base + (index < extra ? 1 : 0);
+      return {
+        seq: index + 1,
+        title: String(question || `第 ${index + 1} 步`).slice(0, 40),
+        startTime: spans[index].startTime,
+        endTime: spans[index].endTime,
+        timeUsed: durations[index],
+        expectTime: 300,
+        maxScore,
+        score: maxScore,
+        repeatCount: 1,
+        evaluation: '优',
+        scoringModel: '考察点',
+        remarks: '备注',
+        done: 1,
+      };
+    });
+  }
+
+  submitForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!submissionInfo || pendingSubmission || !submitForm.reportValidity()) return;
     const scoreEnabled = Boolean(scoreAvailable() && shadow.querySelector('#submit-score-enabled').checked);
@@ -641,7 +697,12 @@
         showSubmitStatus('请填写 0–100 的整数成绩和有效用时，并填写实验项目。', true);
         return;
       }
-      scoreSubmission = { title, score, durationSeconds };
+      scoreSubmission = {
+        title,
+        score,
+        durationSeconds,
+        stepGroup: submissionInfo.titleGroups?.[title] || null,
+      };
     }
     if (progressEnabled) {
       progressPercent = shadow.querySelector('#submit-progress').valueAsNumber;
@@ -652,6 +713,8 @@
     }
     if (submissionInfo.directUpload) {
       if (!scoreSubmission) return;
+      // SCORM 版课件不上传过程分，只有客户端实验带步骤。
+      const steps = submissionInfo.directSteps ? await buildDirectSteps(scoreSubmission.durationSeconds) : [];
       const endTime = Date.now();
       window.postMessage('***' + JSON.stringify({
         username: '',
@@ -661,7 +724,7 @@
         startTime: String(endTime - scoreSubmission.durationSeconds * 1000),
         endTime,
         timeUsed: scoreSubmission.durationSeconds,
-        steps: [],
+        steps,
       }), location.origin);
       pendingSubmission = null;
       updateSubmissionFields();

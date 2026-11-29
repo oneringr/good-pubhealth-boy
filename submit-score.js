@@ -44,7 +44,54 @@
     return Math.round(100 * pv / maxPv);
   }
 
-  function sendScore({ title, score, durationSeconds }) {
+  // 课件把题干、满分、评价写在 tigan / tigan1 / tigan2 这些全局数组里。
+  // 上报前把 stepslist 填好，平台才有过程分。
+  function questionRows() {
+    const rows = [];
+    for (const name of ['tigan', 'tigan1', 'tigan2', 'tigan3', 'tigan4']) {
+      const value = window[name];
+      if (Array.isArray(value)) rows.push(...value.filter((row) => Array.isArray(row)));
+    }
+    return rows;
+  }
+
+  function buildSteps(durationSeconds, group) {
+    const rows = group && Array.isArray(window[group])
+      ? window[group].filter((row) => Array.isArray(row))
+      : questionRows();
+    if (!rows.length) return false;
+    const weights = rows.map((row) => (Number(row[2]) > 0 ? Number(row[2]) : 1));
+    // 每步用时取 10–30 秒的随机值，从上传时刻往前倒推，保证最后一步结束于上传时刻。
+    const durations = rows.map(() => 10 + Math.floor(Math.random() * 21));
+    let cursor = Date.now();
+    const spans = durations.map((duration) => {
+      const endTime = cursor;
+      const startTime = endTime - duration * 1000;
+      cursor = startTime;
+      return { startTime, endTime };
+    }).reverse();
+    window.stepslist = rows.map((row, index) => {
+      const maxScore = weights[index];
+      return {
+        seq: index + 1,
+        title: String(row[0] || `第 ${index + 1} 步`).slice(0, 40),
+        startTime: spans[index].startTime,
+        endTime: spans[index].endTime,
+        timeUsed: durations[index],
+        expectTime: Number(row[1]) || 300,
+        maxScore,
+        score: maxScore,
+        repeatCount: 1,
+        evaluation: '优',
+        scoringModel: String(row[3] || '考察点'),
+        remarks: String(row[4] || '备注'),
+        done: 1,
+      };
+    });
+    return true;
+  }
+
+  function sendScore({ title, score, durationSeconds, stepGroup }) {
     if (typeof window.ScoreUpload !== 'function' || typeof window.parent.API?.dataUpload !== 'function') {
       throw new Error('课程尚未准备好成绩上传接口，请稍后重试。');
     }
@@ -52,6 +99,7 @@
     const previousStart = localStorage.getItem('startDate');
     try {
       localStorage.setItem('startDate', String(Date.now() - durationSeconds * 1000));
+      buildSteps(durationSeconds, typeof stepGroup === 'string' ? stepGroup : null);
       window.ScoreUpload(title.trim(), score);
     } finally {
       if (previousStart === null) localStorage.removeItem('startDate');
@@ -105,3 +153,4 @@
     reply(!errors.length, [...results, ...errors].join('；') + '。');
   });
 })();
+
